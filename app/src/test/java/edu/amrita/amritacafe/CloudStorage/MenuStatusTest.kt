@@ -3,9 +3,14 @@ package edu.amrita.amritacafe.CloudStorage
 import android.content.Context
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ApplicationProvider
+import com.android.volley.Network
+import com.android.volley.RequestQueue
+import com.android.volley.VolleyError
+import com.android.volley.toolbox.NoCache
 import edu.amrita.amritacafe.IO.getListOfMenu
 import edu.amrita.amritacafe.crash.CrashHandler
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,6 +40,15 @@ class MenuStatusTest {
         context = ApplicationProvider.getApplicationContext()
         PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
         context.filesDir.listFiles()?.forEach { it.delete() }
+        useRequestQueue(RequestQueue(NoCache(), Network { throw VolleyError("no network in tests") }))
+    }
+
+    @After
+    fun tearDown() = useRequestQueue(null)
+
+    /** reportIfNeeded uploads to the live Crash Logs sheet, so give it a queue that is never started. */
+    private fun useRequestQueue(queue: RequestQueue?) {
+        SharedRequestQueue::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, queue)
     }
 
     private fun response(csv: String) = JSONObject().put("status", "success").put("data", csv).toString()
