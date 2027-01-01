@@ -496,7 +496,8 @@ class SettingsActivity : AppCompatActivity(), AdapterView.OnItemSelectedListener
                 if (result.totalMenus == 0) {
                     AlertDialog.Builder(this)
                         .setTitle("Update Failed ❌")
-                        .setMessage("Could not reach the menu server. Check your internet connection and try again.")
+                        .setMessage(result.problem?.let { "This is not an internet problem: $it. Please report it." }
+                            ?: "Could not reach the menu server. Check your internet connection and try again.")
                         .setPositiveButton("OK", null)
                         .show()
                 } else {

@@ -4,12 +4,22 @@ import android.content.Context
 import android.util.Log
 import androidx.preference.PreferenceManager
 import com.android.volley.DefaultRetryPolicy
+import com.android.volley.Request
+import com.android.volley.VolleyError
 import com.android.volley.toolbox.StringRequest
-import com.android.volley.toolbox.Volley
 import edu.amrita.amritacafe.BuildConfig
 import edu.amrita.amritacafe.IO.CSVFileManager
+import edu.amrita.amritacafe.IO.findMenuProblem
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.URLEncoder
+
+sealed class MenuDownload {
+    object Updated : MenuDownload()
+
+    /** [problem] says what is wrong, or is null if the tablet simply couldn't connect. */
+    data class Failed(val problem: String?) : MenuDownload()
+}
 
 object MenuSync {
     private const val TAG = "MenuSync"
@@ -17,114 +27,103 @@ object MenuSync {
     data class MenuSyncResult(
         val totalMenus: Int,
         val successCount: Int,
-        val failedMenus: List<String>
+        val failedMenus: List<String>,
+        val problem: String? = null
     )
+
+    // Apps Script cold starts can take 5-10 seconds, more when several menus load at once.
+    private fun retryPolicy() = DefaultRetryPolicy(45000, 1, DefaultRetryPolicy.DEFAULT_BACKOFF_MULT)
+
+    /** An HTTP error means the script is broken; anything else means we couldn't connect. */
+    private fun problemOf(error: VolleyError): String? =
+        error.networkResponse?.let { "the menu server returned error ${it.statusCode}" }
 
     fun forceUpdateAllMenus(context: Context, onComplete: (MenuSyncResult) -> Unit) {
         val appContext = context.applicationContext
-        val listUrl = BuildConfig.MENU_SCRIPT_URL
-        val requestQueue = SharedRequestQueue.get(appContext)
-
         val listRequest = StringRequest(
-            com.android.volley.Request.Method.GET,
-            listUrl,
+            Request.Method.GET,
+            BuildConfig.MENU_SCRIPT_URL,
             { response ->
+                val names = mutableListOf<String>()
                 try {
-                    val jsonResponse = JSONObject(response)
-                    val status = jsonResponse.optString("status", "error")
-                    if (status != "success") {
-                        Log.e(TAG, "Menu list fetch returned status: $status")
-                        onComplete(MenuSyncResult(0, 0, emptyList()))
-                        return@StringRequest
-                    }
-
-                    val sheetNamesArray = jsonResponse.optJSONArray("sheetNames")
-                    val names = mutableListOf<String>()
+                    val sheetNamesArray = JSONObject(response).optJSONArray("sheetNames")
                     if (sheetNamesArray != null) {
                         for (i in 0 until sheetNamesArray.length()) {
                             names.add(sheetNamesArray.getString(i))
                         }
                     }
+                } catch (e: JSONException) {
+                    Log.e(TAG, "Error parsing menu list during force update", e)
+                }
 
-                    if (names.isEmpty()) {
-                        onComplete(MenuSyncResult(0, 0, emptyList()))
-                        return@StringRequest
-                    }
+                if (names.isEmpty()) {
+                    onComplete(MenuSyncResult(0, 0, emptyList(), "the menu server sent no menus"))
+                    return@StringRequest
+                }
 
-                    PreferenceManager.getDefaultSharedPreferences(appContext).edit()
-                        .putString("cached_sheet_names", names.joinToString(","))
-                        .apply()
+                PreferenceManager.getDefaultSharedPreferences(appContext).edit()
+                    .putString("cached_sheet_names", names.joinToString(","))
+                    .apply()
 
-                    var remaining = names.size
-                    var successCount = 0
-                    val failedMenus = mutableListOf<String>()
-
-                    names.forEach { name ->
-                        fetchSingleMenu(appContext, name) { ok ->
-                            synchronized(this) {
-                                if (ok) successCount++ else failedMenus.add(name)
-                                remaining--
-                                if (remaining == 0) {
-                                    onComplete(MenuSyncResult(names.size, successCount, failedMenus))
-                                }
-                            }
+                var remaining = names.size
+                var successCount = 0
+                val failedMenus = mutableListOf<String>()
+                names.forEach { name ->
+                    downloadMenu(appContext, name) { result ->
+                        when (result) {
+                            is MenuDownload.Updated -> successCount++
+                            is MenuDownload.Failed -> failedMenus.add("$name: ${result.problem ?: "no connection"}")
+                        }
+                        remaining--
+                        if (remaining == 0) {
+                            onComplete(MenuSyncResult(names.size, successCount, failedMenus))
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error parsing menu list during force update", e)
-                    onComplete(MenuSyncResult(0, 0, emptyList()))
                 }
             },
             { error ->
-                Log.e(TAG, "Error fetching menu list during force update: ${error.message}")
-                onComplete(MenuSyncResult(0, 0, emptyList()))
+                Log.e(TAG, "Error fetching menu list during force update: $error")
+                onComplete(MenuSyncResult(0, 0, emptyList(), problemOf(error)))
             }
         )
-        listRequest.retryPolicy = DefaultRetryPolicy(
-            20000,
-            DefaultRetryPolicy.DEFAULT_MAX_RETRIES,
-            DefaultRetryPolicy.DEFAULT_BACKOFF_MULT
-        )
-        requestQueue.add(listRequest)
+        listRequest.retryPolicy = retryPolicy()
+        SharedRequestQueue.get(appContext).add(listRequest)
     }
 
-    private fun fetchSingleMenu(context: Context, sheetName: String, onDone: (Boolean) -> Unit) {
-        try {
-            val encodedMenuName = URLEncoder.encode(sheetName, "UTF-8")
-            val url = "${BuildConfig.MENU_SCRIPT_URL}?sheetName=$encodedMenuName"
-            val requestQueue = SharedRequestQueue.get(context)
-
-            val stringRequest = StringRequest(
-                com.android.volley.Request.Method.GET,
-                url,
-                { response ->
-                    try {
-                        val jsonResponse = JSONObject(response)
-                        val status = jsonResponse.optString("status", "error")
-                        val csvData = jsonResponse.optString("data", "")
-                        if (status == "success" && csvData.isNotEmpty()) {
-                            val fileName = "${sheetName.replace("[\\\\/]".toRegex(), "_")}.csv"
-                            val saved = CSVFileManager.saveCSV(context, fileName, csvData)
-                            onDone(saved)
-                        } else {
-                            Log.w(TAG, "Force update failed for $sheetName: $status")
-                            onDone(false)
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error parsing menu update for $sheetName", e)
-                        onDone(false)
-                    }
-                },
-                { error ->
-                    Log.e(TAG, "Error fetching menu $sheetName: ${error.message}")
-                    onDone(false)
-                }
-            )
-            stringRequest.retryPolicy = DefaultRetryPolicy(15000, 1, DefaultRetryPolicy.DEFAULT_BACKOFF_MULT)
-            requestQueue.add(stringRequest)
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception fetching menu $sheetName", e)
-            onDone(false)
+    /** Downloads one menu and saves it, but only if the app can read it. Calls back on the main thread. */
+    fun downloadMenu(context: Context, sheetName: String, onDone: (MenuDownload) -> Unit) {
+        val appContext = context.applicationContext
+        val finish = { result: MenuDownload ->
+            if (result is MenuDownload.Failed) Log.w(TAG, "Menu $sheetName not updated: ${result.problem ?: "no connection"}")
+            MenuStatus.record(appContext, sheetName, result)
+            onDone(result)
         }
+        // Use 'sheetName' to match FetchMenus.gs
+        val url = "${BuildConfig.MENU_SCRIPT_URL}?sheetName=${URLEncoder.encode(sheetName, "UTF-8")}"
+        val request = StringRequest(
+            Request.Method.GET,
+            url,
+            { response -> finish(saveMenu(appContext, sheetName, response)) },
+            { error -> finish(MenuDownload.Failed(problemOf(error))) }
+        )
+        request.retryPolicy = retryPolicy()
+        SharedRequestQueue.get(appContext).add(request)
+    }
+
+    internal fun saveMenu(context: Context, sheetName: String, response: String): MenuDownload {
+        val json = try {
+            JSONObject(response)
+        } catch (e: JSONException) {
+            return MenuDownload.Failed("the menu server sent an unreadable answer")
+        }
+        if (json.optString("status") != "success") {
+            return MenuDownload.Failed(json.optString("message", "the menu server reported an error"))
+        }
+        val csvData = json.optString("data", "")
+        findMenuProblem(csvData)?.let { return MenuDownload.Failed(it) }
+
+        val fileName = "${sheetName.replace("[\\\\/]".toRegex(), "_")}.csv"
+        return if (CSVFileManager.saveCSV(context, fileName, csvData)) MenuDownload.Updated
+        else MenuDownload.Failed("the tablet could not save the menu")
     }
 }

@@ -93,6 +93,17 @@
                         android:textStyle="bold"
                         android:ellipsize="end"
                         android:maxLines="1" />
+
+                    <TextView
+                        android:id="@+id/menu_warning_tv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#B23C00"
+                        android:textSize="12sp"
+                        android:textStyle="bold"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:visibility="gone" />
                 </LinearLayout>
 
             </LinearLayout>

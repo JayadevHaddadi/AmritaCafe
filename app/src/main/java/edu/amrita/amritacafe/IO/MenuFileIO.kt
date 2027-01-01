@@ -188,12 +188,21 @@ fun overrideFile(text: String, file: File) {
     fos.close()
 }
 
+/** Reads a saved menu. Skips rows it can't read, because a bad saved file must never crash the app. */
 fun getListOfMenu(file: File): List<MenuItem> {
 //    val fileInputStream = FileInputStream(file)
     val readLines = file.readText()
-    val (_, list) = readMenuFromText(readLines)
+    val (_, list) = readMenuFromText(readLines, skipBadRows = true)
     return list
 }
+
+/** Checks a downloaded menu before it replaces the saved one. Returns what is wrong, or null if it is fine. */
+fun findMenuProblem(csvData: String): String? =
+    try {
+        if (readMenuFromText(csvData).second.isEmpty()) "the sheet has no menu items" else null
+    } catch (e: BadMenuException) {
+        e.badRow?.let { "\"${it.trim().trimEnd(',')}\" has a price that is not a number" } ?: "the sheet can't be read"
+    }
 
 fun saveIfValidText(text: String, context: Context, file: File): String {
     try {
@@ -211,12 +220,14 @@ fun saveIfValidText(text: String, context: Context, file: File): String {
 }
 
 private fun readMenuFromText(
-    allText: String
+    allText: String,
+    skipBadRows: Boolean = false
 ): Pair<String, List<MenuItem>> {
     val lineByLine = allText.split("\n")
     val menu = mutableListOf<MenuItem>()
     var category = ""
     var itemNr = 1
+    var currentRow: String? = null
     try {
         for (line in lineByLine) {
             // Trim the line and skip if it's empty
@@ -226,6 +237,8 @@ private fun readMenuFromText(
             // Split by comma, trim each cell, and filter out empties
             val columns = line.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             if (columns.isEmpty()) continue
+            if (skipBadRows && columns.size in 2..3 && columns.last().toFloatOrNull() == null) continue
+            currentRow = line
 
             // If there's only one non-empty value, treat it as a category row
             if (columns.size == 1) {
@@ -254,11 +267,11 @@ private fun readMenuFromText(
         }
         return Pair("Successfully saved", menu.toList())
     } catch (e: Exception) {
-        throw BadMenuException("Save failed at:\nCategory: ${category}\nItem in category: ${itemNr}")
+        throw BadMenuException("Save failed at:\nCategory: ${category}\nItem in category: ${itemNr}", currentRow)
     }
 }
 
 
-class BadMenuException(message: String) : Throwable(message)
+class BadMenuException(message: String, val badRow: String? = null) : Throwable(message)
 
 

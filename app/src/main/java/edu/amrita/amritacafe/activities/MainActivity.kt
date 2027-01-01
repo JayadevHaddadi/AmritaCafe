@@ -43,6 +43,9 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.android.volley.DefaultRetryPolicy
 import com.android.volley.Request
 import com.android.volley.toolbox.StringRequest
+import edu.amrita.amritacafe.CloudStorage.MenuDownload
+import edu.amrita.amritacafe.CloudStorage.MenuStatus
+import edu.amrita.amritacafe.CloudStorage.MenuSync
 import edu.amrita.amritacafe.CloudStorage.SharedRequestQueue
 import com.example.hoinprinterlib.HoinPrinter
 import com.example.hoinprinterlib.module.PrinterCallback
@@ -116,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         lateinit var BREAKFAST_FILE: File
         lateinit var LUNCH_DINNER_FILE: File
+        private const val MENU_RETRY_INTERVAL = 10 * 60 * 1000L
         private var preservedOrders: List<RegularOrderItem>? = null
         val orderHistory = mutableListOf<HistoricalOrder>()
     }
@@ -165,7 +169,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.menuWarningTv.setOnClickListener {
+            val menuName = selectedMenuName() ?: return@setOnClickListener
+            val problem = MenuStatus.problem(this, menuName) ?: "no internet connection"
+            Toast.makeText(this, "$menuName: $problem. Prices may be out of date. Trying again...", Toast.LENGTH_LONG).show()
+            fetchMenuUpdate(menuName)
+        }
+
         registerNetworkCallback()
+
+        scope.launch {
+            while (isActive) {
+                delay(MENU_RETRY_INTERVAL)
+                selectedMenuName()?.let { if (MenuStatus.isFailing(applicationContext, it)) fetchMenuUpdate(it) }
+            }
+        }
 
         scope.launch {
             while (isActive) {
@@ -414,7 +432,7 @@ class MainActivity : AppCompatActivity() {
                             updateSpinner(sheetNamesList)
                             
                             // Download ALL menus in background for seamless offline use later
-                            sheetNamesList.forEach { fetchMenuUpdate(it, silent = true) }
+                            sheetNamesList.forEach { fetchMenuUpdate(it) }
                         } else {
                             Log.e("MainActivity", "sheetNames array is null")
                             // Fallback to cache if possible
@@ -466,54 +484,23 @@ class MainActivity : AppCompatActivity() {
         requestQueue.add(stringRequest)
     }
 
-    private fun fetchMenuUpdate(selectedMenuName: String, silent: Boolean = false) {
-        try {
-            val encodedMenuName = URLEncoder.encode(selectedMenuName, "UTF-8")
-            // Use 'sheetName' to match FetchMenus.gs
-            val url = "${BuildConfig.MENU_SCRIPT_URL}?sheetName=$encodedMenuName"
-            if (!silent) Log.d("MainActivity", "Requesting update for menu: $selectedMenuName, URL: $url")
-
-            val requestQueue = SharedRequestQueue.get(this)
-            val stringRequest = object : StringRequest(
-                Request.Method.GET,
-                url,
-                { response ->
-                    try {
-                        Log.d("MainActivity", "Menu update response for $selectedMenuName: $response")
-                        val jsonResponse = JSONObject(response)
-                        val status = jsonResponse.optString("status", "error")
-                        val csvData = jsonResponse.optString("data", "")
-                        
-                        if (status == "success" && csvData.isNotEmpty()) {
-                            val fileName = "${selectedMenuName.replace("[\\\\/]".toRegex(), "_")}.csv"
-                            val saved = edu.amrita.amritacafe.IO.CSVFileManager.saveCSV(applicationContext, fileName, csvData)
-                            Log.d("MainActivity", "Saved CSV for $selectedMenuName to $fileName: $saved")
-                            
-                            // Always refresh the menu if the downloaded one is the currently selected one
-                            val currentPref = PreferenceManager.getDefaultSharedPreferences(this@MainActivity).getString("selected_menu_name", null)
-                            if (saved && currentPref == selectedMenuName) {
-                                Log.d("MainActivity", "Reloading menu: $selectedMenuName")
-                                loadMenu()
-                            }
-                        } else {
-                            val msg = jsonResponse.optString("message", "Unknown error")
-                            Log.w("MainActivity", "Update for $selectedMenuName failed. Status: $status, Msg: $msg")
-                        }
-                    } catch (e: JSONException) {
-                        Log.e("MainActivity", "Error parsing menu update for $selectedMenuName", e)
-                    }
-                },
-                { error ->
-                    if (!silent) Log.e("MainActivity", "Error fetching updated menu $selectedMenuName: ${error.message}")
-                }
-            ) {
-                override fun getBodyContentType(): String = "application/json; charset=utf-8"
-            }
-            stringRequest.retryPolicy = DefaultRetryPolicy(10000, 0, DefaultRetryPolicy.DEFAULT_BACKOFF_MULT)
-            requestQueue.add(stringRequest)
-        } catch (e: Exception) {
-            e.printStackTrace()
+    private fun fetchMenuUpdate(menuName: String) {
+        MenuSync.downloadMenu(this, menuName) { result ->
+            if (isDestroyed || menuName != selectedMenuName()) return@downloadMenu
+            if (result is MenuDownload.Updated) loadMenu()
+            showMenuWarning()
+            MenuStatus.reportIfNeeded(applicationContext, menuName)
         }
+    }
+
+    private fun selectedMenuName(): String? =
+        PreferenceManager.getDefaultSharedPreferences(this).getString("selected_menu_name", null)
+
+    /** Small line under the tablet name, visible only while the selected menu isn't updating. */
+    private fun showMenuWarning() {
+        val warning = selectedMenuName()?.let { MenuStatus.warning(this, it) }
+        binding.menuWarningTv.text = warning
+        binding.menuWarningTv.visibility = if (warning == null) View.GONE else View.VISIBLE
     }
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -629,6 +616,7 @@ class MainActivity : AppCompatActivity() {
 
         // First, load the saved (local) menu.
         loadMenu()
+        showMenuWarning()
 
         // Then check if there's a preferred menu and try to update it.
         val pref = PreferenceManager.getDefaultSharedPreferences(this)

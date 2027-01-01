@@ -1,7 +1,10 @@
-# Amrita Cafe — Build 80120
+# Amrita Cafe — Build 80121
 
-### 📋 Menu updates fixed
-- Menu and price changes made in the Google Sheet reach the tablets again. Builds 80116–80119 were asking the wrong Google script for menus, so tablets kept showing their last saved menu.
+### 📋 Menu warnings
+- If the menu can't be updated, a small line under the tablet name says so, e.g. "⚠ Menu last updated 3 days ago". Tap it to see why and try again. Tablets without internet only show it after a day.
+- The tablet retries every 10 minutes and the line disappears once the menu updates. Lasting problems are reported to the Crash Logs sheet.
+- "Force Update All Menus" now says what went wrong instead of always blaming the internet.
 
-### 🛡️ Release safety check
-- Every build now checks the live menu and order scripts before it can be published.
+### 🛡️ Crash fix
+- A price that isn't a number in the Google Sheet (like "60/-") no longer crashes the app. The tablet keeps the last good menu and shows which item is wrong.
+- Menu downloads wait longer on slow connections.

@@ -57,7 +57,7 @@ object CrashHandler {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
         val crashReport = buildString {
             append("========================================\n")
-            if (handled) append("HANDLED (app kept running): printer SDK background thread crash\n")
+            if (handled) append("HANDLED (app kept running)\n")
             append("TIME: $time\n")
             append("APP VERSION: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
             append("DEVICE: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})\n")
@@ -76,6 +76,12 @@ object CrashHandler {
         } catch (e: Exception) {
             Log.e(TAG, "Failed writing crash to file: ${e.message}")
         }
+    }
+
+    /** Sends a problem that isn't a crash to the same Crash Logs sheet. */
+    fun reportProblem(context: Context, message: String) {
+        recordCrash(context, Thread.currentThread(), Exception(message), handled = true)
+        uploadPendingCrashLogs(context)
     }
 
     fun getCrashLogs(context: Context): String {

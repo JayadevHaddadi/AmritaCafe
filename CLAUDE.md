@@ -139,3 +139,14 @@ menu and order URLs and confirms the built APK contains them. If it fails, nothi
 - After changing any script URL secret, read the check's output in the Actions run.
 - When adding a new external URL or service to the app, add a check for it in the same commit.
 - The update URL is only checked for being present in the APK, not called.
+- `daily-check.yml` runs the same check every morning against the latest full release, with `--strict`
+  (a price that isn't a number also fails). GitHub emails the owner when it fails.
+
+### 8. Betas Are Automatic, Full Releases Are Deliberate
+- `release.yml` only publishes a versionCode that has no release yet, always as a beta. Pushes without a
+  new versionCode leave existing releases alone, and fail if app code changed without a bump.
+- Only make a beta a full release after it has been tested, and only when the owner has approved it.
+
+### 9. Menu Downloads
+- All menu downloads go through `MenuSync.downloadMenu`, which checks a menu before saving it and records
+  failures in `MenuStatus` for the warning on the main screen. Never let a download fail silently.
