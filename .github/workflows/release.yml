@@ -46,6 +46,9 @@ jobs:
           google.script.update.url="$UPDATE_URL"
           EOF
 
+      - name: Check the live script URLs (a failure stops the release from being published)
+        run: python3 scripts/check_release.py
+
       - name: Make Gradle Wrapper Executable
         run: chmod +x ./gradlew
 
@@ -63,6 +66,9 @@ jobs:
 
       - name: Build Release APK
         run: ./gradlew assembleRelease --stacktrace
+
+      - name: Check the built APK uses those URLs (a failure stops the release from being published)
+        run: python3 scripts/check_release.py --apk app/build/outputs/apk/release/app-release.apk
 
       - name: Prepare Release Notes
         run: |

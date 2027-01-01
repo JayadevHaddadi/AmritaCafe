@@ -129,3 +129,13 @@ Whenever adding a `View` (button, text view, input, etc.) with an `android:id` i
   2. GitHub Repository Secrets in `.github/workflows/release.yml`
   3. `local.properties` on local developer machines
   4. Verified fallback defaults configured in `app/build.gradle` and `GoogleSheetsCommands.kt`.
+
+### 7. Release Check: Never Bypass It
+`scripts/check_release.py` runs in `release.yml` before and after the APK is built. It calls the live
+menu and order URLs and confirms the built APK contains them. If it fails, nothing is published.
+- **Why**: on 2026-11-06 the order script's URL was saved in the `GOOGLE_SCRIPT_MENU_URL` secret. Builds
+  80116–80119 passed every test but no tablet could download menus until 2027-01-01.
+- Never remove, skip or soften the check to get a release out. Fix the URL or the script deployment.
+- After changing any script URL secret, read the check's output in the Actions run.
+- When adding a new external URL or service to the app, add a check for it in the same commit.
+- The update URL is only checked for being present in the APK, not called.

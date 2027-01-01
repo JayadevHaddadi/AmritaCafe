@@ -1,4 +1,7 @@
-# Amrita Cafe — Build 80119
+# Amrita Cafe — Build 80120
 
-### 🙏 Renunciate discount fix
-- The free Curd / Milk / Egg for renunciates now always removes the **most expensive** one in the order (Curd ₹50 > Milk ₹30 > Egg ₹20). Previously it removed whichever was added first — e.g. 2 Egg + Curd + Milk only took off ₹20 instead of ₹50.
+### 📋 Menu updates fixed
+- Menu and price changes made in the Google Sheet reach the tablets again. Builds 80116–80119 were asking the wrong Google script for menus, so tablets kept showing their last saved menu.
+
+### 🛡️ Release safety check
+- Every build now checks the live menu and order scripts before it can be published.
