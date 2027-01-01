@@ -7,6 +7,7 @@ nothing ever called the URLs. This does, and any failure stops the release.
 
   check_release.py            check the live URLs in local.properties
   check_release.py --apk X    also check that the built APK X contains those URLs
+  check_release.py --strict   also fail if a menu has a price that is not a number (daily check)
 
 Read-only: only GET requests, so no orders are written. Sales data is never printed.
 """
@@ -84,20 +85,24 @@ def count_items(csv_text):
     return items, bad
 
 
-def check_menu(url):
+def check_menu(url, strict):
     names = fetch(url, sheet_names)
     total = 0
+    bad_menus = []
     for name in names:
         query = '?sheetName=' + urllib.parse.quote_plus(name)
         data = fetch(url + query, menu_json).get('data', '')
         items, bad = count_items(data)
         total += items
         print(f'    {name}: {items} items')
-        # Sheet contents can change at any time, so they warn rather than block a release.
+        # Sheet contents can change at any time, so they only warn during a release.
         if bad:
+            bad_menus.append(name)
             print(f'::warning::Menu "{name}" has a price that is not a number on row(s) {bad}')
     if total == 0:
         raise ValueError('no menu contains any items')
+    if strict and bad_menus:
+        raise ValueError(f"prices that are not numbers in: {', '.join(bad_menus)}")
 
 
 def check_apk(path, urls):
@@ -115,6 +120,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--properties', default='local.properties')
     parser.add_argument('--apk')
+    parser.add_argument('--strict', action='store_true')
     args = parser.parse_args()
 
     urls = read_urls(args.properties)
@@ -129,12 +135,12 @@ def main():
 
     checks = [
         ('The three script URLs are different', distinct),
-        ('Menu URL serves the menus (GOOGLE_SCRIPT_MENU_URL)', lambda: check_menu(urls['menu'])),
+        ('Menu URL serves the menus (GOOGLE_SCRIPT_MENU_URL)', lambda: check_menu(urls['menu'], args.strict)),
         ('Order URL is the order script (GOOGLE_SCRIPT_ORDER_URL)',
          lambda: fetch(urls['order'] + '?menu=Sheet1', order_header)),
     ]
     if args.apk:
-        checks.append(('Built APK contains these URLs', lambda: check_apk(args.apk, urls)))
+        checks.append(('APK contains these URLs', lambda: check_apk(args.apk, urls)))
 
     failed = False
     for title, check in checks:

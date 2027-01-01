@@ -1,0 +1,30 @@
+name: Daily menu & order check
+
+# Checks every morning that the tablets can still get menus and reach the order script, using the
+# app version they actually run (the latest full release). GitHub emails the owner if it fails.
+on:
+  schedule:
+    - cron: '30 0 * * *' # 06:00 India time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create local.properties
+        env:
+          SECRET_ORDER_URL: ${{ secrets.GOOGLE_SCRIPT_ORDER_URL }}
+          SECRET_MENU_URL: ${{ secrets.GOOGLE_SCRIPT_MENU_URL }}
+          SECRET_UPDATE_URL: ${{ secrets.GOOGLE_SCRIPT_UPDATE_URL }}
+        run: bash scripts/write_script_urls.sh
+      - name: Download the latest full release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download --pattern app-release.apk --dir release
+      - name: Check menus, order script and the released app
+        run: python3 scripts/check_release.py --strict --apk release/app-release.apk
