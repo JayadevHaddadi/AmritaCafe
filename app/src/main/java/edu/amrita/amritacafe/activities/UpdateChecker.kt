@@ -1,5 +1,6 @@
 package edu.amrita.amritacafe.activities
 
+import android.app.Activity
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -33,6 +34,8 @@ object UpdateChecker {
     private var downloadId: Long = -1
     private var lastCheckTime: Long = 0
     private const val CHECK_INTERVAL = 60 * 60 * 1000 // 1 hour
+    private const val SNOOZED_UNTIL = "update_snoozed_until"
+    private const val SNOOZE = 24 * 60 * 60 * 1000L
 
     fun checkForUpdates(context: Context, force: Boolean = false, onComplete: ((updateFound: Boolean) -> Unit)? = null) {
         val currentTime = System.currentTimeMillis()
@@ -326,7 +329,7 @@ object UpdateChecker {
     }
 
     private fun showSwitchToStandardDialog(context: Context, updateUrl: String, standardVersionCode: Int, currentVersionCode: Int) {
-        if (isShowing) return
+        if (isShowing || isGone(context)) return
         isShowing = true
 
         val comparison = if (standardVersionCode > currentVersionCode) "newer" else "different (non-beta)"
@@ -334,7 +337,6 @@ object UpdateChecker {
             .setTitle("Switch to Standard Build")
             .setMessage("Beta Updates is now off. A $comparison standard build ($standardVersionCode) is available — you're currently on build $currentVersionCode.\n\nInstall the standard build now?")
             .setPositiveButton("Install") { _, _ ->
-                isShowing = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
                     try {
                         val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
@@ -349,10 +351,8 @@ object UpdateChecker {
                 }
                 startDownload(context, updateUrl)
             }
-            .setNegativeButton("Later") { _, _ ->
-                isShowing = false
-            }
-            .setCancelable(true)
+            .setNegativeButton("Later", null)
+            .setOnDismissListener { isShowing = false }
             .create()
 
         dialog.show()
@@ -456,8 +456,21 @@ object UpdateChecker {
         }
     }
 
+    /** The popup for tablets that can't update silently. After "Later" it stays away for a day. */
+    fun offerUpdate(context: Context, release: ReleaseInfo) {
+        val snoozedUntil = PreferenceManager.getDefaultSharedPreferences(context).getLong(SNOOZED_UNTIL, 0L)
+        if (System.currentTimeMillis() >= snoozedUntil) showUpdateDialog(context, release.apkUrl, release.isPrerelease)
+    }
+
+    private fun snooze(context: Context) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putLong(SNOOZED_UNTIL, System.currentTimeMillis() + SNOOZE).apply()
+    }
+
+    private fun isGone(context: Context) = context is Activity && (context.isFinishing || context.isDestroyed)
+
     private fun showUpdateDialog(context: Context, updateUrl: String, isBeta: Boolean) {
-        if (isShowing) return
+        if (isShowing || isGone(context)) return
         isShowing = true
 
         val title = if (isBeta) "Beta Update Available" else "Update Available"
@@ -469,7 +482,7 @@ object UpdateChecker {
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton("Update") { _, _ ->
-                isShowing = false
+                snooze(context)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
                     try {
                         val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
@@ -484,10 +497,9 @@ object UpdateChecker {
                 }
                 startDownload(context, updateUrl)
             }
-            .setNegativeButton("Later") { _, _ ->
-                isShowing = false
-            }
-            .setCancelable(false)
+            .setNegativeButton("Later") { _, _ -> snooze(context) }
+            .setOnCancelListener { snooze(context) }
+            .setOnDismissListener { isShowing = false }
             .create()
 
         dialog.show()
@@ -616,6 +628,7 @@ object UpdateChecker {
 
         try {
             Log.d("UpdateChecker", "Launching installer for: ${file.absolutePath}")
+            downloadId = -1 // Open the installer only once: cancelling it must not bring it straight back.
             context.startActivity(intent)
         } catch (e: Exception) {
             Log.e("UpdateChecker", "Error starting installation", e)
@@ -623,7 +636,9 @@ object UpdateChecker {
         }
     }
 
+    /** Continues an update that was waiting for the "Install unknown apps" permission. */
     fun checkPendingInstall(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) return
         val destination = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AmritaCafe_update.apk")
         if (isValidApk(destination) && downloadId != -1L) {
             val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return

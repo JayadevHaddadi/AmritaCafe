@@ -18,6 +18,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.view.KeyEvent
@@ -38,6 +41,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.android.volley.DefaultRetryPolicy
@@ -74,6 +78,7 @@ import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrint
 import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrintReceipt
 import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrintKitchen
 import edu.amrita.amritacafe.settings.Configuration
+import edu.amrita.amritacafe.update.AutoUpdater
 import kotlinx.coroutines.*
 import org.json.JSONException
 import org.json.JSONObject
@@ -177,6 +182,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         registerNetworkCallback()
+
+        askToReopenAfterUpdates(PreferenceManager.getDefaultSharedPreferences(this))
+        scope.launch {
+            while (isActive) {
+                delay(60000L)
+                AutoUpdater.tick(this@MainActivity, idleFor())
+            }
+        }
 
         scope.launch {
             while (isActive) {
@@ -515,6 +528,8 @@ class MainActivity : AppCompatActivity() {
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         runOnUiThread {
+                            AutoUpdater.checkSoon()
+                            AutoUpdater.tick(this@MainActivity, idleFor())
                             edu.amrita.amritacafe.CloudStorage.OfflineOrderSync.syncPendingOrders(applicationContext)
                         }
                     }
@@ -559,11 +574,6 @@ class MainActivity : AppCompatActivity() {
                     makeToast("Bluetooth permission denied")
                 }
             }
-            2 -> { // REQUEST_EXTERNAL_STORAGE
-                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    UpdateChecker.checkForUpdates(this)
-                }
-            }
         }
     }
 
@@ -604,6 +614,41 @@ class MainActivity : AppCompatActivity() {
     }
 
 
+    private var lastTouch = SystemClock.elapsedRealtime()
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        lastTouch = SystemClock.elapsedRealtime()
+    }
+
+    /** How long the tablet has been unused, or 0 while an order, payment or popup is open. */
+    private fun idleFor(): Long {
+        // A dialog (payment, printing, history) takes the window focus while this screen is in front.
+        val dialogOpen = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !hasWindowFocus()
+        val busy = orderAdapter.orderItems.isNotEmpty() || dialogOpen
+        if (busy) lastTouch = SystemClock.elapsedRealtime()
+        return SystemClock.elapsedRealtime() - lastTouch
+    }
+
+    /** Asked once per tablet: Android needs this setting before an app may reopen itself. */
+    private fun askToReopenAfterUpdates(preferences: SharedPreferences) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || Settings.canDrawOverlays(this)) return
+        if (preferences.getBoolean("asked_to_reopen", false)) return
+        preferences.edit().putBoolean("asked_to_reopen", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Automatic updates")
+            .setMessage("The app now updates itself when the tablet is idle. To let it reopen by itself afterwards, turn on \"Display over other apps\" for Amrita Cafe on the next screen.")
+            .setPositiveButton("Open setting") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Could not open the overlay setting", e)
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
     override fun onResume() {
         super.onResume()
 
@@ -630,11 +675,7 @@ class MainActivity : AppCompatActivity() {
         binding.orderNumberTV.text = orderNumberService.currentOrderNumber.toString()
         updateNameForToggleButton()
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-             UpdateChecker.checkForUpdates(this, true)
-        } else if (checkStoragePermission(this)) {
-             UpdateChecker.checkForUpdates(this, true)
-        }
+        AutoUpdater.tick(this, idleFor())
         UpdateChecker.checkPendingInstall(this)
         
         // Attempt to sync any offline orders that were queued
@@ -646,23 +687,6 @@ class MainActivity : AppCompatActivity() {
         // Upload any pending crash logs to Google Sheets
         edu.amrita.amritacafe.crash.CrashHandler.uploadPendingCrashLogs(this)
     }
-
-    private fun checkStoragePermission(activity: Activity): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true
-        
-        val permission = ActivityCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        if (permission != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
-                2 // REQUEST_EXTERNAL_STORAGE
-            )
-            return false
-        }
-        return true
-    }
-
-
 
     private var received = 0f
     private var currentTotalCost: Float = 0f

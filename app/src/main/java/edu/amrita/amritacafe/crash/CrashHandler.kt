@@ -21,7 +21,9 @@ object CrashHandler {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val survivable = isSurvivablePrinterSdkCrash(thread, throwable)
             try {
-                recordCrash(context.applicationContext, thread, throwable, handled = survivable)
+                if (!survivable || shouldReportSdkCrash(context)) {
+                    recordCrash(context.applicationContext, thread, throwable, handled = survivable)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to record crash: ${e.message}", e)
             } finally {
@@ -46,6 +48,14 @@ object CrashHandler {
         if (throwable !is NullPointerException && throwable !is java.io.IOException && throwable !is SecurityException) return false
         val top = throwable.stackTrace.firstOrNull() ?: return false
         return top.className.startsWith("com.hoin.") || top.className.startsWith("com.example.hoinprinterlib.")
+    }
+
+    /** The SDK does this every time Bluetooth is off, so once a day is enough. */
+    internal fun shouldReportSdkCrash(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+        if (now - prefs.getLong("last_sdk_crash_report", 0L) < 24 * 60 * 60 * 1000L) return false
+        prefs.edit().putLong("last_sdk_crash_report", now).apply()
+        return true
     }
 
     private fun recordCrash(context: Context, thread: Thread, throwable: Throwable, handled: Boolean = false) {
@@ -114,7 +124,8 @@ object CrashHandler {
             put("tablet", tabletName)
             put("appVersion", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             put("deviceInfo", "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
-            put("stackTrace", content)
+            // Sheets reads text starting with "=" as a formula and shows #ERROR!, so start with a word.
+            put("stackTrace", "REPORT\n$content")
         }
 
         val url = edu.amrita.amritacafe.CloudStorage.getOrderScriptUrl()
