@@ -24,6 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import java.io.File
 
 /** Tablets must get the right version, and the update popup must always take "Later" for an answer. */
 @RunWith(RobolectricTestRunner::class)
@@ -83,6 +84,23 @@ class AutoUpdaterTest {
         ShadowDialog.reset()
         UpdateChecker.offerUpdate(activity, release(99))
         assertNull(popup())
+    }
+
+    @Test
+    fun anOpenOrderBlocksABackgroundUpdate() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val inUse = object : AutoUpdater.OrderScreen {
+            override fun idleFor() = 0L
+            override fun isInFront() = true
+        }
+        val update = File(context.filesDir, "updates/99999999.apk").apply { parentFile?.mkdirs(); writeText("x") }
+        shadowOf(context.packageManager).setCanRequestPackageInstalls(true)
+        AutoUpdater.screen = inUse
+        AutoUpdater.runInBackground(context) {}
+        AutoUpdater.screen = null
+        assertTrue(update.exists())
+        assertTrue(context.packageManager.packageInstaller.mySessions.isEmpty())
+        update.delete()
     }
 
     @Test

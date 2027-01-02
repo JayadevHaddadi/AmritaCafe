@@ -53,4 +53,24 @@ class ScreenLaunchTest {
     @Test
     fun mainScreenOpensOnAPhone() =
         launchAndRotate(MainActivity::class.java, "w400dp-h800dp-port", "w800dp-h400dp-land")
+
+    /** What Canteen 1 hit 15 times on 80119: the printer SDK throws while shutting down during a rotation. */
+    @Test
+    fun rotatingSurvivesAPrinterThatFailsToShutDown() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val module = activity.mHoinPrinter.javaClass.getDeclaredField("mPrinterModule").apply { isAccessible = true }
+                val service = module.get(activity.mHoinPrinter).let { unit ->
+                    unit.javaClass.getDeclaredField("mService").apply { isAccessible = true }.get(unit)
+                }
+                // An AcceptThread whose socket is null, as when Bluetooth refuses to open one.
+                val thread = Class.forName("com.hoin.btsdk.BluetoothService\$AcceptThread")
+                val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+                val broken = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, thread)
+                service.javaClass.getDeclaredField("mAcceptThread").apply { isAccessible = true }.set(service, broken)
+            }
+            scenario.recreate()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+    }
 }

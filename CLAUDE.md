@@ -167,3 +167,6 @@ When the owner asks for this, do all of it:
 - Never install while an order or dialog is open, and never without 15 idle minutes.
 - A failed silent install must fall back to the popup, and "Later" must keep the popup away for a day.
 - Keep the signing key and package name unchanged, or tablets can no longer update.
+- `UpdateJob` does the same every few hours while the app is closed; then the app is not reopened.
+- Android allows one silent update per app every 30 seconds. Wait longer than that between emulator tests.
+- Get the printer only through `SafeHoinPrinter`; the SDK throws when it is restarted without Bluetooth.

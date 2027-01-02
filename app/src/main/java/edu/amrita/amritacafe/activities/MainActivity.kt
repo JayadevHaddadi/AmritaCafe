@@ -19,6 +19,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
@@ -74,6 +75,7 @@ import edu.amrita.amritacafe.printer.ErrorStatus
 import edu.amrita.amritacafe.printer.OrderNumberService
 import edu.amrita.amritacafe.printer.PrintFailed
 import edu.amrita.amritacafe.printer.PrintService
+import edu.amrita.amritacafe.printer.bluetooth.SafeHoinPrinter
 import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrint
 import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrintReceipt
 import edu.amrita.amritacafe.printer.bluetooth.bluetoothPrintKitchen
@@ -94,7 +96,7 @@ fun String.capitalizeWords(): String =
     split(" ").map { it.lowercase().replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() } }.joinToString(" ")
 
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), AutoUpdater.OrderScreen {
 
     private lateinit var backGround: View
     private lateinit var dialogView: View
@@ -183,11 +185,12 @@ class MainActivity : AppCompatActivity() {
 
         registerNetworkCallback()
 
+        AutoUpdater.screen = this
         askToReopenAfterUpdates(PreferenceManager.getDefaultSharedPreferences(this))
         scope.launch {
             while (isActive) {
                 delay(60000L)
-                AutoUpdater.tick(this@MainActivity, idleFor())
+                AutoUpdater.tick(this@MainActivity)
             }
         }
 
@@ -339,7 +342,7 @@ class MainActivity : AppCompatActivity() {
             requestBluetooth.launch(enableBtIntent)
         }
 
-        mHoinPrinter = HoinPrinter.getInstance(this, 1, object : PrinterCallback {
+        mHoinPrinter = SafeHoinPrinter.get(this, object : PrinterCallback {
             override fun onState(newStateCode: Int) {
                 BT_STATE = newStateCode
                 val connected = newStateCode == BT_STATE_CONNECTED
@@ -529,7 +532,7 @@ class MainActivity : AppCompatActivity() {
                     override fun onAvailable(network: Network) {
                         runOnUiThread {
                             AutoUpdater.checkSoon()
-                            AutoUpdater.tick(this@MainActivity, idleFor())
+                            AutoUpdater.tick(this@MainActivity)
                             edu.amrita.amritacafe.CloudStorage.OfflineOrderSync.syncPendingOrders(applicationContext)
                         }
                     }
@@ -544,6 +547,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (AutoUpdater.screen === this) AutoUpdater.screen = null
         networkCallback?.let {
             try {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -622,13 +626,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** How long the tablet has been unused, or 0 while an order, payment or popup is open. */
-    private fun idleFor(): Long {
+    override fun idleFor(): Long {
         // A dialog (payment, printing, history) takes the window focus while this screen is in front.
         val dialogOpen = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !hasWindowFocus()
         val busy = orderAdapter.orderItems.isNotEmpty() || dialogOpen
         if (busy) lastTouch = SystemClock.elapsedRealtime()
         return SystemClock.elapsedRealtime() - lastTouch
     }
+
+    private var leftByUser = false
+
+    override fun onStart() {
+        super.onStart()
+        leftByUser = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // If the display is off, the tablet went to sleep with the app in front.
+        leftByUser = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+    }
+
+    override fun isInFront() = !leftByUser
 
     /** Asked once per tablet: Android needs this setting before an app may reopen itself. */
     private fun askToReopenAfterUpdates(preferences: SharedPreferences) {
@@ -675,7 +694,7 @@ class MainActivity : AppCompatActivity() {
         binding.orderNumberTV.text = orderNumberService.currentOrderNumber.toString()
         updateNameForToggleButton()
         
-        AutoUpdater.tick(this, idleFor())
+        AutoUpdater.tick(this)
         UpdateChecker.checkPendingInstall(this)
         
         // Attempt to sync any offline orders that were queued
@@ -1044,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
 
         builder.setPositiveButton(android.R.string.yes) { dialog, which ->
             super.onBackPressed()
-            mHoinPrinter.destroy()
+            SafeHoinPrinter.destroy(mHoinPrinter)
         }
 
         builder.setNegativeButton(android.R.string.no) { dialog, which ->

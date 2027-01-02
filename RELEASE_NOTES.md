@@ -1,12 +1,7 @@
-# Amrita Cafe — Build 80122
+# Amrita Cafe — Build 80123
+
+### 🐞 Crash fixed
+- The app no longer crashes when the screen turns while the Bluetooth printer isn't available (16 crashes, mostly on Canteen 1).
 
 ### 🔄 Automatic updates
-- On Android 12 and newer, the app downloads new versions in the background and installs them after 15 minutes without use. Never during an open order.
-- To let the app reopen itself afterwards, allow "Display over other apps" when it asks (once per tablet).
-
-### 🛠️ Update popup fixed
-- "Later" now keeps the popup away for a day, and cancelling the installer no longer brings it straight back.
-
-### 🐞 Crash reports
-- Reports are readable in the Google Sheet instead of showing #ERROR!.
-- The harmless printer Bluetooth error is reported at most once a day.
+- The app can now also update itself while it is closed. Android decides when, usually within a few hours.

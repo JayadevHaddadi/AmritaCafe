@@ -36,22 +36,29 @@ object AutoUpdater {
     // A version that Android refused to install silently is offered with the popup instead.
     private const val NEEDS_POPUP = "update_needs_popup"
 
+    // Only reopen the app after an update if it was in front, not if it was closed.
+    const val REOPEN = "reopen_after_update"
+
     private var nextCheck = 0L
     private var installStarted = 0L
     @Volatile
     private var downloading = false
     private val main = Handler(Looper.getMainLooper())
 
-    /** Called every minute and whenever the app comes to the front. [idleFor] is 0 while the tablet is in use. */
-    fun tick(activity: Activity, idleFor: Long, now: Long = System.currentTimeMillis()) {
-        val ready = readyUpdate(activity)
-        if (ready != null && idleFor >= IDLE_BEFORE_INSTALL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (now - installStarted > INSTALL_TIMEOUT) {
-                installStarted = now
-                install(activity.applicationContext, ready)
-            }
-            return
-        }
+    /** The order screen, while it exists. */
+    interface OrderScreen {
+        /** How long it has been unused; 0 while it is in use. */
+        fun idleFor(): Long
+
+        /** Whether it is what people see (or would see after waking the tablet). */
+        fun isInFront(): Boolean
+    }
+
+    var screen: OrderScreen? = null
+
+    /** Called every minute and whenever the app comes to the front. */
+    fun tick(activity: Activity, now: Long = System.currentTimeMillis()) {
+        if (installIfIdle(activity.applicationContext, now)) return
         if (now < nextCheck || downloading) return
         nextCheck = now + RETRY_INTERVAL
         UpdateChecker.fetchRecentReleases(activity, onResult = { releases ->
@@ -64,6 +71,33 @@ object AutoUpdater {
                 else -> UpdateChecker.offerUpdate(activity, release)
             }
         }, onError = { Log.d(TAG, "Could not check for updates: $it") })
+    }
+
+    /** Checks, downloads and installs while the app may be closed. Calls [done] when there is nothing left to do. */
+    fun runInBackground(context: Context, now: Long = System.currentTimeMillis(), done: () -> Unit) {
+        if (installIfIdle(context, now, done)) return
+        UpdateChecker.fetchRecentReleases(context, onResult = { releases ->
+            val beta = PreferenceManager.getDefaultSharedPreferences(context).getBoolean("beta_updates", false)
+            val release = pickUpdate(releases, beta, BuildConfig.VERSION_CODE)
+            if (release != null && canInstallSilently(context, release.versionCode)) {
+                download(context, release) { if (!installIfIdle(context, now, done)) done() }
+            } else {
+                done()
+            }
+        }, onError = { done() })
+    }
+
+    /** Returns true if a downloaded update is being installed. Without an order screen, nobody is using the app. */
+    private fun installIfIdle(context: Context, now: Long, done: () -> Unit = {}): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val ready = readyUpdate(context) ?: return false
+        if ((screen?.idleFor() ?: Long.MAX_VALUE) < IDLE_BEFORE_INSTALL) return false
+        if (now - installStarted <= INSTALL_TIMEOUT) return false
+        installStarted = now
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putBoolean(REOPEN, screen?.isInFront() ?: false).commit()
+        install(context, ready, done)
+        return true
     }
 
     /** The internet just came back: don't wait for the next hourly check. */
@@ -92,9 +126,12 @@ object AutoUpdater {
         return ready
     }
 
-    private fun download(context: Context, release: ReleaseInfo) {
+    private fun download(context: Context, release: ReleaseInfo, done: () -> Unit = {}) {
         val target = File(updateDir(context), "${release.versionCode}.apk")
-        if (target.exists() || downloading) return
+        if (target.exists() || downloading) {
+            done()
+            return
+        }
         downloading = true
         thread(name = "update-download") {
             val part = File(target.path + ".part")
@@ -117,6 +154,7 @@ object AutoUpdater {
                 main.post { nextCheck = System.currentTimeMillis() + RETRY_INTERVAL }
             } finally {
                 downloading = false
+                main.post(done)
             }
         }
     }
@@ -129,7 +167,7 @@ object AutoUpdater {
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    private fun install(context: Context, apk: File) {
+    private fun install(context: Context, apk: File, done: () -> Unit) {
         thread(name = "update-install") {
             val version = apk.nameWithoutExtension.toIntOrNull() ?: 0
             try {
@@ -152,13 +190,16 @@ object AutoUpdater {
             } catch (e: Exception) {
                 silentInstallFailed(context, version, e.toString())
             }
+            main.post(done)
         }
     }
 
     /** Falls back to the popup for this version, so a tablet can never get stuck retrying. */
     internal fun silentInstallFailed(context: Context, version: Int, reason: String) {
         Log.w(TAG, "Build $version could not be installed silently: $reason")
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(NEEDS_POPUP, version).apply()
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        if (prefs.getInt(NEEDS_POPUP, 0) == version) return // Android reports a cancelled install twice.
+        prefs.edit().putInt(NEEDS_POPUP, version).apply()
         File(updateDir(context), "$version.apk").delete()
         main.post { nextCheck = 0L }
         CrashHandler.reportProblem(context, "Automatic update to $version failed: $reason")

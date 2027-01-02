@@ -17,5 +17,6 @@ class AmritaCafeApp : Application() {
         super.onCreate()
         instance = this
         edu.amrita.amritacafe.crash.CrashHandler.init(this)
+        edu.amrita.amritacafe.update.UpdateJob.schedule(this)
     }
 }

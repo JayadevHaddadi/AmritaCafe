@@ -10,8 +10,6 @@ recoverCrashLogs() once in the order Apps Script copies their text to column F, 
 """
 import argparse
 import collections
-import csv
-import io
 import re
 import urllib.request
 
@@ -22,8 +20,16 @@ def order_url():
 
 
 def fetch_rows():
+    """Returns (tablet, build, device, text) per row. The order script doesn't escape quotes inside
+    reports, so a CSV parser loses track; every row does start with a date, though."""
     with urllib.request.urlopen(order_url() + '?menu=Crash%20Logs', timeout=180) as r:
-        return list(csv.reader(io.StringIO(r.read().decode('utf-8', 'replace'))))[1:]
+        text = r.read().decode('utf-8', 'replace').replace('\r\n', '\n')
+    start = re.compile(r'^\w{3} \w{3} \d\d \d{4} [^,\n]*,([^,\n]*),([^,\n]*),("[^"\n]*"|[^,\n]*),?', re.M)
+    found = list(start.finditer(text))
+    for i, m in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(text)
+        build = re.search(r'\((\d+)\)', m.group(2))
+        yield m.group(1), int(build.group(1)) if build else 0, m.group(3), text[m.end():end]
 
 
 def split_reports(text):
@@ -36,7 +42,7 @@ def split_reports(text):
         build = re.search(r'APP VERSION: .*?\((\d+)\)', report)
         # The first line of our own code says more about the cause than the message alone.
         ours = re.search(r'at (edu\.amrita\.[^\n]*)', report)
-        key = cause.group(1)[:200] + (f'\n      at {ours.group(1)}' if ours else '')
+        key = (re.findall(r'Caused by: (.*)', report) or [cause.group(1)])[-1][:250] + (f'\n      at {ours.group(1)}' if ours else '')
         yield time.group(1) if time else '', int(build.group(1)) if build else 0, key, report.strip()
 
 
@@ -48,13 +54,10 @@ def main():
 
     groups = collections.defaultdict(dict)
     unreadable = collections.Counter()
-    for row in fetch_rows():
-        row += [''] * (6 - len(row))
-        tablet, build = row[1], int((re.findall(r'\((\d+)\)', row[2]) or [0])[0])
-        if 'robolectric' in row[3]:
+    for tablet, build, device, text in fetch_rows():
+        if 'robolectric' in device:
             continue
-        text = next((t for t in (row[4], row[5]) if 'EXCEPTION:' in t), '')
-        if not text:
+        if 'EXCEPTION:' not in text:
             if build >= args.since:
                 unreadable[(build, tablet)] += 1
             continue
